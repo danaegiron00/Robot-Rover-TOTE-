@@ -1,0 +1,278 @@
+ ##Título del programa: PRIMER CODIGO USANDO EN COMPETENCIA : CODIGO ESP32 BASE Fija (cerca del piloto y 
+joystick) 
+#include <PS4Controller.h> 
+#include <esp_now.h> 
+#include <WiFi.h> 
+// --- MAC DEL ROVER (Reemplazar con la MAC de la ESP32 del vehículo) --- 
+Uint8_t macRover[] = {0x14, 0x33, 0x5c, 0x03, 0xe6, 0x04};  
+// --- ESTRUCTURA DE DATOS (Debe ser idéntica en ambas placas) --- 
+Typedef struct DatosRover { 
+Int traccionY;      
+Int traccionX;      
+Int brazoY;         
+Int brazoX;         
+// Avanzar/Retroceder 
+// Giros 
+// Eje Y derecho para codo 
+// Eje X derecho para muñeca 
+Bool abrirGarra;    // Gatillo L1 
+Bool cerrarGarra;   // Gatillo R1 
+Int marchaActual;   // Valor de 1 a 3 
+Bool dormirBrazo;   // Estado de ahorro de energía 
+Int camPan;         
+// Ángulo Horizontal (0-180) 
+Int camTilt;        
+} DatosRover; 
+// Ángulo Vertical (0-180) 
+DatosRover datosEnviados; 
+Esp_now_peer_info_t peerInfo; 
+// --- VARIABLES DE ESTADO --- 
+Int marcha = 2; // Arranca en marcha media 
+Bool estadoDormido = false; 
+Bool ultimoEstadoTriangulo = false; 
+Bool ultimoEstadoCirculo = false; 
+// Variables de posición de cámara (inician centradas) 
+Int posCamPan = 90; 
+Int posCamTilt = 90; 
+Void OnDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) { 
+// Callback silencioso para no spamear el Monitor Serie 
+} 
+Void setup() { 
+Serial.begin(115200); 
+// 1. INICIAR CONEXIÓN BLUETOOTH CON MANDO PS4 
+// Reemplazar con la MAC configurada en tu mando 
+PS4.begin(“da:99:5e:1d:3e:8f”);  
+Serial.println(“Estacion Base lista. Esperando Mando PS4…”); 
+// 2. INICIAR PROTOCOLO ESP-NOW 
+WiFi.mode(WIFI_STA); 
+If (esp_now_init() ¡= ESP_OK) { 
+Serial.println(“Error fatal: No se pudo iniciar ESP-NOW”); 
+Return; 
+} 
+Esp_now_register_send_cb(OnDataSent); 
+Memcpy(peerInfo.peer_addr, macRover, 6); 
+peerInfo.channel = 0;   
+peerInfo.encrypt = false; 
+esp_now_add_peer(&peerInfo); 
+// Enviar valores seguros de arranque 
+datosEnviados.marchaActual = marcha; 
+datosEnviados.dormirBrazo = estadoDormido; 
+datosEnviados.camPan = posCamPan; 
+datosEnviados.camTilt = posCamTilt; 
+} 
+Void loop() { 
+If (PS4.isConnected()) { 
+// ========================================== 
+// 1. PANEL DE TELEMETRÍA Y ESTADO 
+// ========================================== 
+    If (PS4.Triangle() && ¡ultimoEstadoTriangulo) { 
+      Marcha++; 
+      If (marcha > 3) marcha = 1; 
+      datosEnviados.marchaActual = marcha; 
+      Serial.print(“TELEMETRIA | Marcha actual: “); Serial.println(marcha); 
+    } 
+    ultimoEstadoTriangulo = PS4.Triangle(); 
+ 
+    if (PS4.Circle() && ¡ultimoEstadoCirculo) { 
+      estadoDormido = ¡estadoDormido; 
+      datosEnviados.dormirBrazo = estadoDormido; 
+      Serial.print(“TELEMETRIA | Estado del Brazo: “); 
+      Serial.println(estadoDormido ¿ “DORMIDO (Ahorro)” : “ACTIVO”); 
+    } 
+ 
+    ultimoEstadoCirculo = PS4.Circle(); 
+    // ========================================== 
+    // 2. LECTURA DE CÁMARA (Cruceta / D-Pad) 
+    // ========================================== 
+    If (PS4.Right()) { if (posCamPan > 0) posCamPan--; } 
+    If (PS4.Left())  { if (posCamPan < 180) posCamPan++; } 
+    If (PS4.Up())    { if (posCamTilt < 180) posCamTilt++; } 
+    If (PS4.Down())  { if (posCamTilt > 0) posCamTilt--; } 
+    datosEnviados.camPan = posCamPan; 
+    datosEnviados.camTilt = posCamTilt; 
+ 
+// ========================================== 
+// 3. LECTURA DE JOYSTICKS (Con Zona Muerta) 
+// ========================================== 
+Int yT = PS4.LStickY(); 
+Int xT = PS4.LStickX(); 
+datosEnviados.traccionY = (abs(yT) > 30) ¿ map(yT, -127, 127, -255, 255) : 0; 
+datosEnviados.traccionX = (abs(xT) > 30) ¿ map(xT, -127, 127, -255, 255) : 0; 
+int yB = PS4.RStickY(); 
+int xB = PS4.RStickX(); 
+datosEnviados.brazoY = (abs(yB) > 40) ¿ yB : 0; 
+datosEnviados.brazoX = (abs(xB) > 40) ¿ xB : 0; 
+// ========================================== 
+// 4. LECTURA DE GATILLOS 
+// ========================================== 
+datosEnviados.abrirGarra = PS4.L1(); 
+datosEnviados.cerrarGarra = PS4.R1(); 
+// ========================================== 
+// 5. TRANSMISIÓN DE DATOS AL ROVER 
+// ========================================== 
+Esp_now_send(macRover, (uint8_t *) &datosEnviados, sizeof(datosEnviados)); 
+// Pequeño delay de 20ms para correr el ciclo a 50Hz (Fluidez perfecta) 
+Delay(20);  
+} 
+} 
+CODIGO ESP32 ROVER – Mediante ESP-Now 
+#include <esp_now.h> 
+#include <WiFi.h> 
+#include <ESP32Servo.h> 
+// --- ESTRUCTURA DE DATOS RECIBIDA --- 
+Typedef struct DatosRover { 
+Int traccionY; 
+Int traccionX; 
+Int brazoY; 
+Int brazoX; 
+Bool abrirGarra; 
+Bool cerrarGarra; 
+Int marchaActual; 
+Bool dormirBrazo; 
+Int camPan; 
+Int camTilt; 
+} DatosRover; 
+DatosRover datos; 
+// --- MOTORES L298N (Configuración Core 2.x) --- 
+Const int ENA = 32, IN1 = 33, IN2 = 25;  
+Const int ENB = 26, IN3 = 27, IN4 = 14;  
+Const int canalPWM_A = 0;  
+Const int canalPWM_B = 1;  
+// --- SERVOS DEL BRAZO --- 
+Servo servoCodo;  
+Servo servoMuneca;  
+Servo servoGarra; 
+Const int pinCodo = 4, pinMuneca = 5, pinGarra = 17; 
+Int posCodo = 120, posMuneca = 90, posGarra = 126; 
+Bool brazoFisicamenteDormido = false; 
+// --- SERVOS DE CÁMARA --- 
+Servo servoCamPan; 
+Servo servoCamTilt; 
+Const int pinCamPan = 18, pinCamTilt = 19; 
+// --- CALLBACK: RECIBIR DATOS --- 
+Void OnDataRecv(const uint8_t * mac, const uint8_t *incomingData, int len) { 
+Memcpy(&datos, incomingData, sizeof(datos)); 
+} 
+Void setup() { 
+Serial.begin(115200); 
+// 1. INICIAR MOTORES DE TRACCIÓN 
+pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT); 
+pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT); 
+ledcSetup(canalPWM_A, 5000, 8);  
+ledcAttachPin(ENA, canalPWM_A);  
+ledcSetup(canalPWM_B, 5000, 8);  
+ledcAttachPin(ENB, canalPWM_B);  
+// 2. INICIAR TODOS LOS SERVOS 
+ESP32PWM::allocateTimer(0); ESP32PWM::allocateTimer(1);  
+ESP32PWM::allocateTimer(2); ESP32PWM::allocateTimer(3);  
+servoCodo.setPeriodHertz(50); servoMuneca.setPeriodHertz(50); 
+servoGarra.setPeriodHertz(50); 
+servoCamPan.setPeriodHertz(50); servoCamTilt.setPeriodHertz(50); 
+// Acoplamos la cámara (estos no se duermen nunca) 
+servoCamPan.attach(pinCamPan, 500, 2400); 
+servoCamTilt.attach(pinCamTilt, 500, 2400); 
+despertarBrazo(); 
+// 3. INICIAR ESP-NOW 
+WiFi.mode(WIFI_STA); 
+If (esp_now_init() ¡= ESP_OK) { 
+Serial.println(“Error iniciando ESP-NOW”); 
+Return; 
+} 
+Esp_now_register_recv_cb(OnDataRecv); 
+// Damos valores iniciales por seguridad 
+Datos.marchaActual = 2; 
+Datos.camPan = 90; 
+Datos.camTilt = 90; 
+} 
+Void loop() { 
+// ========================================== 
+// 1. CÁMARA  
+// ========================================== 
+servoCamPan.write(datos.camPan); 
+servoCamTilt.write(datos.camTilt); 
+// ========================================== 
+// 2. GESTIÓN DEL BRAZO ROBÓTICO 
+// ========================================== 
+If (datos.dormirBrazo && ¡brazoFisicamenteDormido) { 
+    // --- TRANSICIÓN SUAVE PARA DORMIR --- 
+    Int targetCodo = 140; 
+    Int targetMuneca = 90; 
+ 
+    // Mientras no llegue a la posición segura, avanzamos grado por grado 
+    While(posCodo ¡= targetCodo || posMuneca ¡= targetMuneca) { 
+      If(posCodo < targetCodo) posCodo++; 
+      Else if(posCodo > targetCodo) posCodo--; 
+ 
+      If(posMuneca < targetMuneca) posMuneca++; 
+      Else if(posMuneca > targetMuneca) posMuneca--; 
+ 
+      servoCodo.write(posCodo); 
+      servoMuneca.write(posMuneca); 
+      delay(15); // <- Cambia este número si quieres que se acueste más rápido o más lento 
+    } 
+ 
+ 
+    Delay(200); // Pequeña pausa para estabilizar mecánica antes de cortar energía 
+    servoCodo.detach();     
+    servoMuneca.detach(); 
+    servoGarra.detach(); 
+    brazoFisicamenteDormido = true; 
+ 
+  } else if (¡datos.dormirBrazo && brazoFisicamenteDormido) { 
+ 
+// --- DESPERTAR --- 
+despertarBrazo(); 
+} 
+// --- MOVIMIENTO MANUAL DEL BRAZO --- 
+If (¡brazoFisicamenteDormido) { 
+If (datos.brazoY > 0 && posCodo < 170) posCodo++;  
+Else if (datos.brazoY < 0 && posCodo > 10) posCodo--; 
+If (datos.brazoX > 0 && posMuneca < 170) posMuneca++;  
+Else if (datos.brazoX < 0 && posMuneca > 10) posMuneca--; 
+If (datos.cerrarGarra && posGarra < 157) posGarra++;  
+If (datos.abrirGarra && posGarra > 95) posGarra--; 
+servoCodo.write(posCodo); 
+servoMuneca.write(posMuneca); 
+servoGarra.write(posGarra); 
+} 
+// ========================================== 
+// 3. GESTIÓN DE TRACCIÓN (Mezcla Arcade) 
+// ========================================== 
+Int limitePWM = (datos.marchaActual == 1) ¿ 135 : ((datos.marchaActual == 2) ¿ 190 : 
+255); 
+Int velIzquierda = datos.traccionY + datos.traccionX; 
+Int velDerecha = datos.traccionY – datos.traccionX; 
+velIzquierda = constrain(velIzquierda, -limitePWM, limitePWM); 
+velDerecha = constrain(velDerecha, -limitePWM, limitePWM); 
+// Motor Izquierdo 
+If (velIzquierda > 0) { 
+digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW); 
+} else if (velIzquierda < 0) { 
+digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH); 
+} else { 
+digitalWrite(IN1, LOW); digitalWrite(IN2, LOW); 
+} 
+ledcWrite(canalPWM_A, abs(velIzquierda)); 
+// Motor Derecho 
+If (velDerecha > 0) { 
+digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW); 
+} else if (velDerecha < 0) { 
+digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH); 
+} else { 
+digitalWrite(IN3, LOW); digitalWrite(IN4, LOW); 
+} 
+ledcWrite(canalPWM_B, abs(velDerecha)); 
+delay(15);  
+} 
+// Función auxiliar 
+Void despertarBrazo() { 
+servoCodo.attach(pinCodo, 500, 2400); 
+servoMuneca.attach(pinMuneca, 500, 2400); 
+servoGarra.attach(pinGarra, 500, 2400); 
+// Al escribir las variables posCodo y posMuneca,  
+// arranca exactamente desde donde se quedó dormido, eliminando el tirón. 
+servoCodo.write(posCodo); 
+servoMuneca.write(posMuneca); 
+servoGarra.write(posGarra); 
+brazoFisicamenteDormido = false; 
+} 
